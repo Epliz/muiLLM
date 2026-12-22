@@ -146,10 +146,14 @@ def _generate(
     texts = tokenizer.batch_decode(generated_ids, skip_special_tokens=False)
 
     output_len = generated_ids.shape[1]
-    total_tokens = batch_size * output_len
+    total_tokens = batch_size * (prompt_len + output_len)
+    total_output_tokens = batch_size * output_len
 
-    tokens_per_seconds = total_tokens / (end_time - start_time)
-    print(f"Input tokens: {prompt_len} Output tokens: {output_len} Batch size: {batch_size} Total tokens {total_tokens} ({tokens_per_seconds} total tokens/s)")
+    diff_time = end_time - start_time
+
+    tokens_per_seconds = total_tokens / diff_time
+    output_tokens_per_seconds = total_output_tokens / diff_time
+    print(f"Batch size: {batch_size} Input tokens: {prompt_len} Output tokens: {output_len} Time {diff_time}s (output tokens {total_output_tokens} {output_tokens_per_seconds} output tokens/s) (total tokens {total_tokens} {tokens_per_seconds} total tokens/s)")
 
     if detailed_request_logging:
         print(f"Outputs:")
