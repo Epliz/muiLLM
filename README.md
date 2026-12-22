@@ -61,6 +61,21 @@ TODO: MI100 results, comparison to Nvidia TensorRT, HuggingFace stock + compiled
 
 ## Installation
 
+### ROCm and Pytorch compatitbility
+
+ROCm 10.1 and Pytorch 2.16 (for ROCM 10.2) were checked to work well.
+
+To avoid Pytorch not finding some ROCm library headers, make sure to set environment variables properly.
+For example:
+
+```bash
+export ROCM_HOME=/opt/rocm/core-10.1
+export ROCM_PATH=$ROCM_HOME
+export PATH=$ROCM_HOME/bin:$PATH
+```
+
+### Installation from source
+
 The library has to be installed from source.
 
 Before doing so, Pytorch for ROCM has to be installed first.
@@ -72,8 +87,6 @@ To make the building process faster, make sure you have ninja installed as well:
 ```shell
 pip install ninja
 ```
-
-### Installing from source
 
 First clone the repository:
 
@@ -138,7 +151,7 @@ Start it with:
 ```shell
 python -m muillm.server.server \
     --model-path mistralai/Mistral-7B-Instruct-v0.2 \
-    --server-model-id mistral-7b-instruct
+    --served-model-id mistral-7b-instruct
 ```
 
 Health check endpoint:
