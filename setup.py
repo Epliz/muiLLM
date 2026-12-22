@@ -170,7 +170,7 @@ setup(
             "fastapi>=0.110.0",
             "uvicorn>=0.29.0",
             "jsonschema", # for structured output validation
-            "peft", # for LoRa support
+            "peft<1", # for LoRa support, v1 will remove support for transformers 4 (that we use)
         ]
     },
     version=get_version("muillm/__init__.py"),

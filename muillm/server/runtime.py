@@ -344,33 +344,89 @@ def _worker_entrypoint(
 def create_output_parser(model, output_parser_name: Optional[str]) -> OutputParser:
     return OutputParser.create_output_parser(model.__class__.__name__, output_parser_name)
 
+
 def load_model(world_size: int, rank: int, model_path, lora_path, model_dtype, device, profile_loading: bool):
-    print(f"Loading model on rank {rank}...")
+
+    has_loras = lora_path is not None
+
     start_time = time.time()
 
     try:
         with create_profiling_context(profile_loading, with_stacks=True) as profile_ctx:
-            try:
-                hf_loading_kwargs = {}
-                if world_size > 1:
-                    # We avoid using tp_plan when world_size == 1
-                    # as it makes loading slower
-                    # (it makes loading slower also when world_size > 1 but in that case it is useful for memory consumption)
-                    hf_loading_kwargs["tp_plan"] = "auto"
 
+            if (world_size > 1 and not has_loras):
+                # If we have multiple GPUs and no LoRA weights, we load the model in parallel
+                # But if we have Loras, we can't load the model in parallel due to PEFT limitations
+                model = _load_model_parallel(world_size, rank, model_path, lora_path, model_dtype, device, profile_loading)
+            else:
+                # if we have LoRA weights or world_size == 1, we load the model sequentially
+                model = _load_sequential_model(world_size, rank, model_path, lora_path, model_dtype, device, profile_loading)
+
+    finally:
+        save_loading_trace(profile_ctx, rank)
+
+    end_time = time.time()
+    total_loading_time = end_time - start_time
+    print(f"Model loaded on rank {rank} in {total_loading_time:.2f} seconds.")
+
+    return model
+
+def _load_model_parallel(world_size: int, rank: int, model_path, lora_path, model_dtype, device, profile_loading: bool):
+    print(f"Loading model in parallel on rank {rank}...")
+    try:
+        hf_loading_kwargs = {}
+        if world_size > 1:
+            # We avoid using tp_plan when world_size == 1
+            # as it makes loading slower
+            # (it makes loading slower also when world_size > 1 but in that case it is useful for memory consumption)
+            hf_loading_kwargs["tp_plan"] = "auto"
+
+        model = AutoModelForCausalLM.from_pretrained(
+            model_path,
+            torch_dtype=model_dtype,
+            **hf_loading_kwargs,
+        )
+    except TypeError:
+        model = AutoModelForCausalLM.from_pretrained(model_path)
+
+    if lora_path is not None:
+        raise ValueError("LoRA weights are not supported in parallel model loading.")
+
+    if torch.cuda.is_available():
+        # put the dtype again here in case LoRa weights were loaded in a different dtype
+        model = model.to(device=device, dtype=model_dtype)
+
+    model = init_engine(model, tensor_parallelism=None)
+
+    if torch.cuda.is_available():
+        torch.cuda.synchronize(device)
+
+    return model
+
+def _load_sequential_model(world_size: int, rank: int, model_path, lora_path, model_dtype, device, profile_loading: bool):
+
+
+    for r in range(world_size):
+        if r == rank:
+            print(f"Loading model sequentially on rank {rank}...")
+            try:
                 model = AutoModelForCausalLM.from_pretrained(
                     model_path,
                     torch_dtype=model_dtype,
-                    **hf_loading_kwargs,
+
                 )
             except TypeError:
                 model = AutoModelForCausalLM.from_pretrained(model_path)
+
+            if torch.cuda.is_available():
+                model = model.to(device=device, dtype=model_dtype)
 
             if lora_path is not None:
                 from peft import PeftModelForCausalLM
 
                 print(f"Applying LoRA weights from {lora_path}...")
-                model = PeftModelForCausalLM.from_pretrained(model, lora_path)
+                torch_device =str(device)
+                model = PeftModelForCausalLM.from_pretrained(model, lora_path, torch_device=torch_device)
 
             if torch.cuda.is_available():
                 # put the dtype again here in case LoRa weights were loaded in a different dtype
@@ -381,16 +437,16 @@ def load_model(world_size: int, rank: int, model_path, lora_path, model_dtype, d
                 print(f"Merging LoRA weights into base model...")
                 model = model.merge_and_unload()
 
-            model = init_engine(model, tensor_parallelism=None)
+        # all ranks
+        torch.distributed.barrier()  # synchronize all ranks before proceeding to the next one
 
-            if torch.cuda.is_available():
-                torch.cuda.synchronize(device)
-    finally:
-        save_loading_trace(profile_ctx, rank)
+    if rank == 0:
+        print(f"Finished the initial loading of the model across all ranks.")
 
-    end_time = time.time()
-    total_loading_time = end_time - start_time
-    print(f"Model loaded on rank {rank} in {total_loading_time:.2f} seconds.")
+    model = init_engine(model, tensor_parallelism=None)
+
+    if torch.cuda.is_available():
+        torch.cuda.synchronize(device)
 
     return model
 
